@@ -1,6 +1,25 @@
 // Scanner: jwt_scanner (#17)
 
-const JWT_SECRET = process.env.JWT_SECRET || "secret"
+function loadJwtSecret(): string {
+  const secret = process.env.JWT_SECRET
+  if (!secret || typeof secret !== "string") {
+    throw new Error(
+      "JWT_SECRET environment variable is required and must be set to a strong, random value."
+    )
+  }
+  if (secret.length < 32) {
+    throw new Error(
+      "JWT_SECRET is too short. It must be at least 32 characters of high-entropy random data."
+    )
+  }
+  const weakValues = new Set(["secret", "changeme", "password", "jwt", "default"])
+  if (weakValues.has(secret.toLowerCase())) {
+    throw new Error("JWT_SECRET is set to a known weak/default value. Rotate to a strong random secret.")
+  }
+  return secret
+}
+
+const JWT_SECRET = loadJwtSecret()
 const JWT_ALG = "HS256"
 const DEFAULT_EXPIRY_SECONDS = 15 * 60 // 15 minutes (short-lived access token)
 const CLOCK_SKEW_SECONDS = 30 // small tolerance for clock drift
