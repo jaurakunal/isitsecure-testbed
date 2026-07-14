@@ -3,8 +3,6 @@
 import { useEffect, useState } from "react"
 import { supabase } from "@/lib/supabase"
 
-// VULNERABILITY: DOM XSS via innerHTML from URL hash
-// Scanner: dom_xss_scanner (#22)
 // VULNERABILITY: Token stored in localStorage
 // Scanner: session_scanner (#5)
 
@@ -19,10 +17,10 @@ export default function Dashboard() {
       return
     }
 
-    // VULNERABILITY: DOM XSS — renders URL hash as HTML without sanitization
+    // Safely render URL hash as text (prevents DOM XSS)
     const preview = document.getElementById("task-preview")
     if (preview && window.location.hash) {
-      preview.innerHTML = decodeURIComponent(window.location.hash.slice(1))
+      preview.textContent = decodeURIComponent(window.location.hash.slice(1))
     }
 
     // Fetch tasks
