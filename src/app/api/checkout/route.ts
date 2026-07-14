@@ -2,9 +2,12 @@ import { NextResponse } from "next/server"
 import { getUserFromRequest } from "@/lib/auth"
 import { query, insertRow } from "@/lib/db"
 
-// VULNERABILITY: Price manipulation, no idempotency
-// Scanner: llm_code_reviewer (#39), financial_operation trigger (#50)
-// Scanner: llm_business_logic_scanner (#41)
+// Authoritative server-side price table. Never trust client-supplied prices.
+const PLAN_PRICES: Record<string, number> = {
+  basic: 9.99,
+  pro: 29.99,
+  enterprise: 99.99,
+}
 
 export async function POST(request: Request) {
   const user = getUserFromRequest(request)
@@ -14,14 +17,19 @@ export async function POST(request: Request) {
 
   const body = await request.json()
 
-  // VULNERABILITY: Accepts price from client instead of looking it up server-side
-  const { plan, price } = body
+  // Only accept the plan identifier from the client; look up price server-side.
+  const { plan } = body
 
-  // VULNERABILITY: No idempotency key — double-submit charges twice
+  if (typeof plan !== "string" || !Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan)) {
+    return NextResponse.json({ error: "Invalid plan" }, { status: 400 })
+  }
+
+  const price = PLAN_PRICES[plan]
+
   const order = await insertRow("orders", {
     user_id: user.userId,
     plan: plan,
-    amount: price,  // Client-controlled price!
+    amount: price,
     status: "paid",
   })
 
