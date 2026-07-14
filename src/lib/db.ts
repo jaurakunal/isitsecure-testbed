@@ -43,10 +43,34 @@ const ALLOWED_TABLES = new Set([
   "orders",
 ])
 
+// Allowlist of columns per table that may be inserted. Prevents attacker-controlled
+// object keys (e.g. spread from a request body) from injecting arbitrary columns.
+const ALLOWED_INSERT_COLUMNS: Record<string, Set<string>> = {
+  profiles: new Set(["id", "email", "display_name", "role", "is_admin", "avatar_url", "created_at"]),
+  tasks: new Set(["id", "user_id", "title", "description", "status", "priority", "created_at"]),
+  credits: new Set(["id", "user_id", "balance", "last_redeemed_at"]),
+  settings: new Set(["id", "user_id", "preferences", "notifications_enabled"]),
+  orders: new Set(["id", "user_id", "items", "total", "status", "created_at"]),
+}
+
 function assertAllowedTable(table: string): void {
   if (!ALLOWED_TABLES.has(table)) {
     throw new Error(`Table not allowed: ${table}`)
   }
+}
+
+function pickAllowedColumns(table: string, data: Record<string, any>): Record<string, any> {
+  const allowed = ALLOWED_INSERT_COLUMNS[table]
+  if (!allowed) {
+    throw new Error(`No column allowlist for table: ${table}`)
+  }
+  const out: Record<string, any> = {}
+  for (const key of Object.keys(data)) {
+    if (allowed.has(key)) {
+      out[key] = data[key]
+    }
+  }
+  return out
 }
 
 // Simple filter evaluator for in-memory mode
@@ -98,9 +122,11 @@ export async function insertRow(table: string, data: Record<string, any>) {
     memDb[table].push(row)
     return [row]
   }
-  const keys = Object.keys(data).join(", ")
-  const values = Object.values(data).map(v => `'${v}'`).join(", ")
-  return sql!.unsafe(`INSERT INTO ${table} (${keys}) VALUES (${values}) RETURNING *`)
+  // Fix: allowlist table + columns, then use postgres.js parameterized helper
+  // which safely binds both identifiers and values, preventing SQL injection.
+  assertAllowedTable(table)
+  const safeData = pickAllowedColumns(table, data)
+  return sql!`INSERT INTO ${sql!(table)} ${sql!(safeData)} RETURNING *`
 }
 
 export async function updateRow(table: string, id: string, data: Record<string, any>) {
