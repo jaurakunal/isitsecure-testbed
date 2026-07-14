@@ -1,5 +1,4 @@
 -- VibeTasks database schema
--- VULNERABILITY: No RLS enabled on any table
 -- Scanner: rls_policy_analyzer (#27)
 
 CREATE TABLE profiles (
@@ -37,13 +36,48 @@ CREATE TABLE settings (
   notifications_enabled BOOLEAN DEFAULT true
 );
 
--- VULNERABILITY: RLS policy with wrong column reference
--- Scanner: semantic_rule_verifier (#40)
--- Policy checks auth.uid() = id instead of auth.uid() = user_id
+-- Enable RLS on all user-data tables
+ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can view own tasks" ON tasks
-  FOR SELECT USING (auth.uid() = id);
+ALTER TABLE credits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
 
--- No RLS on profiles — anyone can read/write any profile
--- No RLS on credits — anyone can modify balances
--- No RLS on settings
+-- Profiles: users can only access their own profile row (profiles.id = auth.uid())
+CREATE POLICY "Users can view own profile" ON profiles
+  FOR SELECT USING (auth.uid() = id);
+CREATE POLICY "Users can insert own profile" ON profiles
+  FOR INSERT WITH CHECK (auth.uid() = id);
+CREATE POLICY "Users can update own profile" ON profiles
+  FOR UPDATE USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+CREATE POLICY "Users can delete own profile" ON profiles
+  FOR DELETE USING (auth.uid() = id);
+
+-- Tasks: policies keyed on user_id (fixed from prior incorrect 'id' reference)
+CREATE POLICY "Users can view own tasks" ON tasks
+  FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Users can insert own tasks" ON tasks
+  FOR INSERT WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can update own tasks" ON tasks
+  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can delete own tasks" ON tasks
+  FOR DELETE USING (auth.uid() = user_id);
+
+-- Credits: only the owning user can read/modify their credit row
+CREATE POLICY "Users can view own credits" ON credits
+  FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Users can insert own credits" ON credits
+  FOR INSERT WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can update own credits" ON credits
+  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can delete own credits" ON credits
+  FOR DELETE USING (auth.uid() = user_id);
+
+-- Settings: only the owning user can read/modify their settings
+CREATE POLICY "Users can view own settings" ON settings
+  FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Users can insert own settings" ON settings
+  FOR INSERT WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can update own settings" ON settings
+  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can delete own settings" ON settings
+  FOR DELETE USING (auth.uid() = user_id);
