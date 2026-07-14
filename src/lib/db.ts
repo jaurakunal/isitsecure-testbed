@@ -53,6 +53,16 @@ const ALLOWED_INSERT_COLUMNS: Record<string, Set<string>> = {
   orders: new Set(["id", "user_id", "items", "total", "status", "created_at"]),
 }
 
+// Allowlist of columns per table that may be updated. Deliberately excludes
+// sensitive/immutable columns like id, role, is_admin, created_at, user_id.
+const ALLOWED_UPDATE_COLUMNS: Record<string, Set<string>> = {
+  profiles: new Set(["display_name", "avatar_url"]),
+  tasks: new Set(["title", "description", "status", "priority"]),
+  credits: new Set(["balance", "last_redeemed_at"]),
+  settings: new Set(["preferences", "notifications_enabled"]),
+  orders: new Set(["items", "total", "status"]),
+}
+
 function assertAllowedTable(table: string): void {
   if (!ALLOWED_TABLES.has(table)) {
     throw new Error(`Table not allowed: ${table}`)
@@ -63,6 +73,20 @@ function pickAllowedColumns(table: string, data: Record<string, any>): Record<st
   const allowed = ALLOWED_INSERT_COLUMNS[table]
   if (!allowed) {
     throw new Error(`No column allowlist for table: ${table}`)
+  }
+  const out: Record<string, any> = {}
+  for (const key of Object.keys(data)) {
+    if (allowed.has(key)) {
+      out[key] = data[key]
+    }
+  }
+  return out
+}
+
+function pickAllowedUpdateColumns(table: string, data: Record<string, any>): Record<string, any> {
+  const allowed = ALLOWED_UPDATE_COLUMNS[table]
+  if (!allowed) {
+    throw new Error(`No update column allowlist for table: ${table}`)
   }
   const out: Record<string, any> = {}
   for (const key of Object.keys(data)) {
@@ -137,8 +161,16 @@ export async function updateRow(table: string, id: string, data: Record<string, 
     rows[idx] = { ...rows[idx], ...data }
     return [rows[idx]]
   }
-  const sets = Object.entries(data).map(([k, v]) => `${k} = '${v}'`).join(", ")
-  return sql!.unsafe(`UPDATE ${table} SET ${sets} WHERE id = '${id}' RETURNING *`)
+  // Fix: allowlist table + columns, then use postgres.js parameterized helper
+  // which safely binds identifiers and values. Prevents SQL injection via
+  // both key names (e.g. injecting extra columns like is_admin) and values.
+  assertAllowedTable(table)
+  const safeData = pickAllowedUpdateColumns(table, data)
+  if (Object.keys(safeData).length === 0) {
+    // Nothing to update; return current row.
+    return sql!`SELECT * FROM ${sql!(table)} WHERE id = ${id}`
+  }
+  return sql!`UPDATE ${sql!(table)} SET ${sql!(safeData)} WHERE id = ${id} RETURNING *`
 }
 
 export async function deleteRow(table: string, id: string) {
@@ -147,7 +179,8 @@ export async function deleteRow(table: string, id: string) {
     memDb[table] = rows.filter(r => r.id !== id)
     return []
   }
-  return sql!.unsafe(`DELETE FROM ${table} WHERE id = '${id}'`)
+  assertAllowedTable(table)
+  return sql!`DELETE FROM ${sql!(table)} WHERE id = ${id}`
 }
 
 export default sql
