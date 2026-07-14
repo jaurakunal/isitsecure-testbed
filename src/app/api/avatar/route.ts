@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server"
 import { lookup } from "node:dns/promises"
 import net from "node:net"
+import { Agent, fetch as undiciFetch } from "undici"
+import { cookies } from "next/headers"
 
 // Strict allowlist of public image hosts
 const ALLOWED_HOSTS = new Set<string>([
@@ -49,21 +51,51 @@ function isPrivateIPv6(ip: string): boolean {
   return false
 }
 
-async function isSafeHost(hostname: string): Promise<boolean> {
+function isSafeAddress(address: string, family: number): boolean {
+  if (family === 4) return !isPrivateIPv4(address)
+  if (family === 6) return !isPrivateIPv6(address)
+  return false
+}
+
+async function resolveSafeAddress(
+  hostname: string,
+): Promise<{ address: string; family: number } | null> {
   try {
     const results = await lookup(hostname, { all: true })
-    if (!results.length) return false
+    if (!results.length) return null
+    // Every resolved address must be safe (defense against multi-A-record trickery).
     for (const { address, family } of results) {
-      if (family === 4 && isPrivateIPv4(address)) return false
-      if (family === 6 && isPrivateIPv6(address)) return false
+      if (!isSafeAddress(address, family)) return null
     }
-    return true
+    // Pick the first safe address to pin the connection to.
+    const chosen = results[0]
+    return { address: chosen.address, family: chosen.family }
+  } catch {
+    return null
+  }
+}
+
+function isAuthenticated(): boolean {
+  // Basic authentication gate — require a session cookie to prevent
+  // unauthenticated use of this endpoint as an open proxy.
+  try {
+    const jar = cookies()
+    // Accept any of the common session cookie names used by this app.
+    const session =
+      jar.get("session")?.value ||
+      jar.get("next-auth.session-token")?.value ||
+      jar.get("__Secure-next-auth.session-token")?.value
+    return !!session
   } catch {
     return false
   }
 }
 
 export async function GET(request: Request) {
+  if (!isAuthenticated()) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
   const { searchParams } = new URL(request.url)
   const url = searchParams.get("url")
 
@@ -82,22 +114,52 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Only https URLs are allowed" }, { status: 400 })
   }
 
+  // Reject embedded credentials in the URL.
+  if (parsed.username || parsed.password) {
+    return NextResponse.json({ error: "Credentials in URL are not allowed" }, { status: 400 })
+  }
+
+  // Enforce default https port (or explicit 443) to prevent talking to
+  // arbitrary services co-hosted on the same allowlisted name.
+  if (parsed.port && parsed.port !== "443") {
+    return NextResponse.json({ error: "Port not allowed" }, { status: 400 })
+  }
+
   if (!ALLOWED_HOSTS.has(parsed.hostname)) {
     return NextResponse.json({ error: "Host not allowed" }, { status: 400 })
   }
 
-  if (!(await isSafeHost(parsed.hostname))) {
+  const safe = await resolveSafeAddress(parsed.hostname)
+  if (!safe) {
     return NextResponse.json({ error: "Host resolves to a disallowed address" }, { status: 400 })
   }
 
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
 
+  // Pin the outbound connection to the pre-validated IP to avoid a
+  // DNS-rebinding TOCTOU between resolveSafeAddress() and fetch().
+  const pinnedAgent = new Agent({
+    connect: {
+      lookup: (
+        _hostname: string,
+        _options: unknown,
+        cb: (err: NodeJS.ErrnoException | null, address: string, family: number) => void,
+      ) => {
+        cb(null, safe.address, safe.family)
+      },
+    },
+    connectTimeout: FETCH_TIMEOUT_MS,
+    headersTimeout: FETCH_TIMEOUT_MS,
+    bodyTimeout: FETCH_TIMEOUT_MS,
+  })
+
   try {
-    const response = await fetch(parsed.toString(), {
+    const response = await undiciFetch(parsed.toString(), {
       redirect: "error", // refuse redirects; they could bypass allowlist
       signal: controller.signal,
       headers: { Accept: "image/*" },
+      dispatcher: pinnedAgent,
     })
 
     if (!response.ok) {
@@ -158,5 +220,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Failed to fetch image" }, { status: 502 })
   } finally {
     clearTimeout(timeout)
+    try { await pinnedAgent.close() } catch {}
   }
 }
