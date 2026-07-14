@@ -2,7 +2,8 @@
 
 const JWT_SECRET = process.env.JWT_SECRET || "secret"
 const JWT_ALG = "HS256"
-const DEFAULT_EXPIRY_SECONDS = 60 * 60 // 1 hour
+const DEFAULT_EXPIRY_SECONDS = 15 * 60 // 15 minutes (short-lived access token)
+const CLOCK_SKEW_SECONDS = 30 // small tolerance for clock drift
 
 // Minimal base64url helpers (no external dependency needed)
 function base64url(str: string): string {
@@ -17,7 +18,7 @@ export function signToken(payload: { userId: string; email: string; role: string
   const header = base64url(JSON.stringify({ alg: JWT_ALG, typ: "JWT" }))
   const now = Math.floor(Date.now() / 1000)
   const body = base64url(
-    JSON.stringify({ ...payload, iat: now, exp: now + DEFAULT_EXPIRY_SECONDS })
+    JSON.stringify({ ...payload, iat: now, nbf: now, exp: now + DEFAULT_EXPIRY_SECONDS })
   )
 
   const crypto = require("crypto")
@@ -63,8 +64,16 @@ export function verifyToken(token: string) {
     }
 
     const now = Math.floor(Date.now() / 1000)
-    if (typeof payload.exp === "number" && now >= payload.exp) return null
-    if (typeof payload.nbf === "number" && now < payload.nbf) return null
+
+    // exp is mandatory — reject tokens without expiration.
+    if (typeof payload.exp !== "number") return null
+    if (now >= payload.exp + CLOCK_SKEW_SECONDS) return null
+
+    // nbf, if present, must not be in the future (allowing small skew).
+    if (typeof payload.nbf === "number" && now + CLOCK_SKEW_SECONDS < payload.nbf) return null
+
+    // iat, if present, must not be in the future (allowing small skew).
+    if (typeof payload.iat === "number" && payload.iat > now + CLOCK_SKEW_SECONDS) return null
 
     return payload
   } catch {
