@@ -43,8 +43,14 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
-  const body = await request.json()
-  const { userId, role } = body
+  let body: any
+  try {
+    body = await request.json()
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+
+  const { userId, role } = body ?? {}
 
   if (!userId || typeof userId !== "string") {
     return NextResponse.json({ error: "Invalid userId" }, { status: 400 })
@@ -54,6 +60,15 @@ export async function PATCH(request: Request) {
     return NextResponse.json(
       { error: `Invalid role. Allowed values: ${ALLOWED_ROLES.join(", ")}` },
       { status: 400 },
+    )
+  }
+
+  // Prevent admins from modifying their own role (avoid self-lockout and
+  // reduce risk of a compromised admin session silently changing its own state).
+  if (String(currentUser.id) === String(userId)) {
+    return NextResponse.json(
+      { error: "Admins cannot modify their own role" },
+      { status: 403 },
     )
   }
 
@@ -70,5 +85,9 @@ export async function PATCH(request: Request) {
     is_admin: isAdmin,
   })
 
-  return NextResponse.json(sanitizeUser(updated[0]))
+  if (!updated || (Array.isArray(updated) && updated.length === 0)) {
+    return NextResponse.json({ error: "User not found" }, { status: 404 })
+  }
+
+  return NextResponse.json(sanitizeUser(Array.isArray(updated) ? updated[0] : updated))
 }
