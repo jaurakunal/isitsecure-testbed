@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server"
 import { query, insertRow } from "@/lib/db"
-
-// VULNERABILITY: No authentication check on task endpoints
-// Scanner: route_auth_analyzer (#26)
+import { getUserFromRequest } from "@/lib/auth"
 
 export async function GET(request: Request) {
+  const user = await getUserFromRequest(request)
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
   const { searchParams } = new URL(request.url)
   const status = searchParams.get("status")
 
@@ -17,15 +20,30 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  // VULNERABILITY: No CSRF protection, no auth check
-  // Scanner: csrf_scanner (#3)
+  const user = await getUserFromRequest(request)
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
   const body = await request.json()
+
+  // Allowlist input validation - only accept title and description from client.
+  // Reject any attempt to specify owner fields like user_id.
+  if (typeof body.title !== "string" || body.title.trim().length === 0 || body.title.length > 200) {
+    return NextResponse.json({ error: "Invalid title" }, { status: 400 })
+  }
+  if (body.description !== undefined && (typeof body.description !== "string" || body.description.length > 2000)) {
+    return NextResponse.json({ error: "Invalid description" }, { status: 400 })
+  }
+  if ("user_id" in body || "userId" in body || "owner" in body) {
+    return NextResponse.json({ error: "Cannot specify owner fields" }, { status: 400 })
+  }
 
   const task = await insertRow("tasks", {
     title: body.title,
-    description: body.description,
+    description: body.description ?? null,
     status: "pending",
-    user_id: body.user_id,  // User controls which user_id to assign
+    user_id: user.id, // Derived server-side from authenticated session
   })
 
   return NextResponse.json(task, { status: 201 })
