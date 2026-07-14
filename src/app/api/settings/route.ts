@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { getUserFromRequest } from "@/lib/auth"
-import { updateRow, getById } from "@/lib/db"
+import { updateRow, insertRow, findRows } from "@/lib/db"
 import { z } from "zod"
 
 // Strict allowlist schema for user-writable preferences.
@@ -63,8 +63,17 @@ export async function PATCH(request: Request) {
 
   const safeBody = stripForbiddenKeys(result.data as Record<string, unknown>)
 
-  const settings = await getById("settings", user.userId)
-  const currentPrefsRaw = settings[0]?.preferences || {}
+  // Look up settings explicitly by owning user_id (not by primary key),
+  // to prevent cross-tenant writes if row IDs and user IDs diverge.
+  const settings = await findRows("settings", { user_id: user.userId })
+  const settingsRow = settings[0]
+
+  // Explicit ownership assertion before any write.
+  if (settingsRow && settingsRow.user_id !== user.userId) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+
+  const currentPrefsRaw = settingsRow?.preferences || {}
   const currentPrefs = stripForbiddenKeys(
     typeof currentPrefsRaw === "object" && currentPrefsRaw !== null
       ? (currentPrefsRaw as Record<string, unknown>)
@@ -78,7 +87,12 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Preferences too large" }, { status: 413 })
   }
 
-  await updateRow("settings", settings[0].id, { preferences: serialized })
+  if (!settingsRow) {
+    // No settings row exists for this user; create one explicitly bound to them.
+    await insertRow("settings", { user_id: user.userId, preferences: serialized })
+  } else {
+    await updateRow("settings", settingsRow.id, { preferences: serialized })
+  }
 
   return NextResponse.json({ preferences: merged })
 }
