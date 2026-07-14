@@ -2,9 +2,13 @@ import { NextResponse } from "next/server"
 import { getUserFromRequest } from "@/lib/auth"
 import { query, insertRow } from "@/lib/db"
 
-// VULNERABILITY: Price manipulation, no idempotency
-// Scanner: llm_code_reviewer (#39), financial_operation trigger (#50)
-// Scanner: llm_business_logic_scanner (#41)
+// Authoritative server-side price catalog. Prices are stored in the smallest
+// currency unit (e.g. cents) to avoid floating-point issues.
+const PRICE_CATALOG: Record<string, number> = {
+  basic: 999,
+  pro: 2999,
+  enterprise: 9999,
+}
 
 export async function POST(request: Request) {
   const user = getUserFromRequest(request)
@@ -14,16 +18,25 @@ export async function POST(request: Request) {
 
   const body = await request.json()
 
-  // VULNERABILITY: Accepts price from client instead of looking it up server-side
-  const { plan, price } = body
+  const { plan } = body
 
-  // VULNERABILITY: No idempotency key — double-submit charges twice
+  if (typeof plan !== "string" || !Object.prototype.hasOwnProperty.call(PRICE_CATALOG, plan)) {
+    return NextResponse.json({ error: "Invalid plan" }, { status: 400 })
+  }
+
+  // Look up the authoritative price from the server-side catalog.
+  // Never trust a client-supplied price.
+  const amount = PRICE_CATALOG[plan]
+
+  // Orders are created as 'pending' and should only transition to 'paid' via a
+  // verified payment provider webhook (e.g. Stripe). This route no longer
+  // marks orders as paid based on client input.
   const order = await insertRow("orders", {
     user_id: user.userId,
     plan: plan,
-    amount: price,  // Client-controlled price!
-    status: "paid",
+    amount: amount,
+    status: "pending",
   })
 
-  return NextResponse.json({ order: order[0], message: "Payment processed" })
+  return NextResponse.json({ order: order[0], message: "Order created" })
 }
