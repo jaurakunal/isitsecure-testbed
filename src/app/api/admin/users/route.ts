@@ -1,22 +1,74 @@
 import { NextResponse } from "next/server"
 import { query, updateRow } from "@/lib/db"
+import { getUserFromRequest } from "@/lib/auth"
 
-// VULNERABILITY: No authentication check — any user can access admin endpoints
-// Scanner: privilege_escalation_scanner (#19), route_auth_analyzer (#26)
+const ALLOWED_ROLES = ["user", "moderator", "admin"] as const
+type Role = (typeof ALLOWED_ROLES)[number]
+
+function isAllowedRole(value: unknown): value is Role {
+  return typeof value === "string" && (ALLOWED_ROLES as readonly string[]).includes(value)
+}
+
+function sanitizeUser(user: any) {
+  if (!user) return null
+  return {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    is_admin: user.is_admin,
+  }
+}
 
 export async function GET(request: Request) {
-  // Should check for admin role but doesn't
-  const users = await query("profiles")
+  const currentUser = await getUserFromRequest(request)
+  if (!currentUser) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+  if (!currentUser.is_admin) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
 
-  return NextResponse.json(users)
+  const users = await query("profiles")
+  const safeUsers = Array.isArray(users) ? users.map(sanitizeUser) : users
+
+  return NextResponse.json(safeUsers)
 }
 
 export async function PATCH(request: Request) {
-  // VULNERABILITY: Any user can promote themselves to admin
+  const currentUser = await getUserFromRequest(request)
+  if (!currentUser) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+  if (!currentUser.is_admin) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+
   const body = await request.json()
   const { userId, role } = body
 
-  const updated = await updateRow("profiles", userId, { role, is_admin: role === "admin" })
+  if (!userId || typeof userId !== "string") {
+    return NextResponse.json({ error: "Invalid userId" }, { status: 400 })
+  }
 
-  return NextResponse.json(updated[0])
+  if (!isAllowedRole(role)) {
+    return NextResponse.json(
+      { error: `Invalid role. Allowed values: ${ALLOWED_ROLES.join(", ")}` },
+      { status: 400 },
+    )
+  }
+
+  const validatedRole: Role = role
+  const isAdmin = validatedRole === "admin"
+
+  // Audit log for privilege changes
+  console.info(
+    `[audit] role_change actor=${currentUser.id} target=${userId} new_role=${validatedRole} is_admin=${isAdmin}`,
+  )
+
+  const updated = await updateRow("profiles", userId, {
+    role: validatedRole,
+    is_admin: isAdmin,
+  })
+
+  return NextResponse.json(sanitizeUser(updated[0]))
 }
