@@ -1,10 +1,6 @@
 import { NextResponse } from "next/server"
 import { getUserFromRequest } from "@/lib/auth"
-import { query, updateRow } from "@/lib/db"
-
-// VULNERABILITY: Race condition — no mutex on balance check + deduction
-// Scanner: race_condition_scanner (#21), guided_dast: race_condition (#48)
-// Scanner: llm_code_reviewer via financial_operation trigger (#50)
+import { rawQuery } from "@/lib/db"
 
 const MAX_REDEEM_AMOUNT = 1_000_000
 
@@ -31,27 +27,46 @@ export async function POST(request: Request) {
     )
   }
 
-  // VULNERABILITY: TOCTOU — read balance, then deduct, no transaction/lock
-  // Concurrent requests can both read balance=100, both deduct 100, resulting in -100
-  const credits = await query("credits", `user_id = '${user.userId}'`)
+  // Atomic conditional UPDATE: deduct only if sufficient balance exists.
+  // This eliminates the TOCTOU race — the database enforces the invariant
+  // that balance can never go negative, regardless of request concurrency.
+  // Zero rows affected => either no credits row, or insufficient funds.
+  const result = await rawQuery(
+    `UPDATE credits
+       SET balance = balance - $1
+     WHERE user_id = $2
+       AND balance >= $1
+     RETURNING balance`,
+    [amount, user.userId]
+  )
 
-  if (!credits || credits.length === 0) {
-    return NextResponse.json({ error: "No credits found" }, { status: 404 })
-  }
+  if (!result || result.length === 0) {
+    // Determine whether the row exists to give a precise error.
+    const existing = await rawQuery(
+      `SELECT balance FROM credits WHERE user_id = $1`,
+      [user.userId]
+    )
 
-  const currentBalance = credits[0].balance
+    if (!existing || existing.length === 0) {
+      return NextResponse.json({ error: "No credits found" }, { status: 404 })
+    }
 
-  if (currentBalance < amount) {
     return NextResponse.json({ error: "Insufficient credits" }, { status: 400 })
   }
 
-  // Time gap between check and update — race window
-  const newBalance = currentBalance - amount
-  await updateRow("credits", credits[0].id, { balance: newBalance })
+  const newBalance = result[0].balance
+  const previousBalance = newBalance + amount
+
+  // Append-only ledger entry for auditability of the redemption.
+  await rawQuery(
+    `INSERT INTO credit_ledger (user_id, delta, balance_after, reason, created_at)
+     VALUES ($1, $2, $3, $4, NOW())`,
+    [user.userId, -amount, newBalance, "redeem"]
+  )
 
   return NextResponse.json({
-    previousBalance: currentBalance,
+    previousBalance,
     redeemed: amount,
-    newBalance: newBalance,
+    newBalance,
   })
 }
