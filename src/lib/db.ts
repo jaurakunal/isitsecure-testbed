@@ -33,6 +33,22 @@ const USE_MEMORY = !process.env.DATABASE_URL
 // Only connect to Postgres if DATABASE_URL is set
 const sql = USE_MEMORY ? null : postgres(process.env.DATABASE_URL!)
 
+// Hard-coded allowlist of tables that may be queried by id.
+// Prevents attacker-controlled table names from being interpolated into SQL.
+const ALLOWED_TABLES = new Set([
+  "profiles",
+  "tasks",
+  "credits",
+  "settings",
+  "orders",
+])
+
+function assertAllowedTable(table: string): void {
+  if (!ALLOWED_TABLES.has(table)) {
+    throw new Error(`Table not allowed: ${table}`)
+  }
+}
+
 // Simple filter evaluator for in-memory mode
 // Handles: "status = 'pending'", "email = 'alice@example.com'", "user_id = '...'"
 // VULNERABILITY: Still demonstrates SQL concat pattern for SAST scanners
@@ -65,11 +81,13 @@ export async function query(table: string, filter?: string) {
 }
 
 export async function getById(table: string, id: string) {
-  // VULNERABILITY: No parameterized query
+  // Fix: use parameterized tagged template with an allowlisted table identifier.
   if (USE_MEMORY) {
+    assertAllowedTable(table)
     return (memDb[table] || []).filter(r => r.id === id)
   }
-  return sql!.unsafe(`SELECT * FROM ${table} WHERE id = '${id}'`)
+  assertAllowedTable(table)
+  return sql!`SELECT * FROM ${sql!(table)} WHERE id = ${id}`
 }
 
 export async function insertRow(table: string, data: Record<string, any>) {
