@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import bcrypt from "bcryptjs"
 import { query } from "@/lib/db"
 import { signToken } from "@/lib/auth"
 
@@ -18,6 +19,11 @@ const WINDOW_MS = 15 * 60 * 1000 // 15 minutes rolling window
 const IP_MAX_ATTEMPTS = 20 // per IP per window
 const EMAIL_MAX_ATTEMPTS = 5 // per email per window
 const BASE_LOCKOUT_MS = 60 * 1000 // 1 minute base lockout, doubles each time
+
+// A pre-computed bcrypt hash used for constant-time comparison against
+// non-existent accounts, to avoid leaking user existence via timing.
+const DUMMY_BCRYPT_HASH =
+  "$2a$12$CwTycUXWue0Thq9StjUM0uJ8yGv3s2gk2HqU5r0Hq3aQ0kQ2Qw5Zi"
 
 function getClientIp(request: Request): string {
   const xff = request.headers.get("x-forwarded-for")
@@ -95,31 +101,36 @@ export async function POST(request: Request) {
     }
   }
 
-  const users = await query("profiles", `email = '${email}'`)
-
-  if (!users || users.length === 0) {
+  if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
     registerFailure(ipAttempts, ip, IP_MAX_ATTEMPTS)
     if (emailKey) registerFailure(emailAttempts, emailKey, EMAIL_MAX_ATTEMPTS)
     return NextResponse.json(
-      { error: "No account found with that email" },
-      { status: 404 }
+      { error: "Invalid email or password" },
+      { status: 401 }
     )
   }
 
-  const user = users[0]
+  const users = await query("profiles", `email = '${email}'`)
+  const user = users && users.length > 0 ? users[0] : null
 
-  if (email === "admin@vibetasks.com" && password === "admin") {
-    registerSuccess(ipAttempts, ip)
-    if (emailKey) registerSuccess(emailAttempts, emailKey)
-    const token = signToken({ userId: user.id, email: user.email, role: "admin" })
-    return NextResponse.json({ token, user })
+  // Always run bcrypt.compare (against a dummy hash if user not found) to
+  // keep response timing uniform and avoid user enumeration.
+  const hashToCheck: string =
+    (user && typeof user.password_hash === "string" && user.password_hash) ||
+    DUMMY_BCRYPT_HASH
+
+  let passwordValid = false
+  try {
+    passwordValid = await bcrypt.compare(password, hashToCheck)
+  } catch {
+    passwordValid = false
   }
 
-  if (password !== "password123") {
+  if (!user || !passwordValid) {
     registerFailure(ipAttempts, ip, IP_MAX_ATTEMPTS)
     if (emailKey) registerFailure(emailAttempts, emailKey, EMAIL_MAX_ATTEMPTS)
     return NextResponse.json(
-      { error: "Invalid password" },
+      { error: "Invalid email or password" },
       { status: 401 }
     )
   }
