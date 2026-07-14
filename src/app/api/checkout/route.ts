@@ -9,10 +9,30 @@ const PLAN_PRICES: Record<string, number> = {
   enterprise: 99.99,
 }
 
+// Basic validation for Idempotency-Key header format.
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{16,128}$/
+
 export async function POST(request: Request) {
   const user = getUserFromRequest(request)
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
+  const idempotencyKey = request.headers.get("idempotency-key")
+  if (!idempotencyKey || !IDEMPOTENCY_KEY_REGEX.test(idempotencyKey)) {
+    return NextResponse.json(
+      { error: "Missing or invalid Idempotency-Key header" },
+      { status: 400 }
+    )
+  }
+
+  // If we've already processed this key for this user, return the original response.
+  const existing = await query(
+    "SELECT response_body FROM idempotency_keys WHERE user_id = $1 AND idempotency_key = $2",
+    [user.userId, idempotencyKey]
+  )
+  if (existing && existing.length > 0 && existing[0].response_body) {
+    return NextResponse.json(existing[0].response_body)
   }
 
   const body = await request.json()
@@ -26,12 +46,54 @@ export async function POST(request: Request) {
 
   const price = PLAN_PRICES[plan]
 
-  const order = await insertRow("orders", {
-    user_id: user.userId,
-    plan: plan,
-    amount: price,
-    status: "paid",
-  })
+  // Wrap order creation and idempotency record persistence in a single transaction
+  // keyed by the idempotency record. The UNIQUE(user_id, idempotency_key) constraint
+  // guarantees that concurrent duplicate requests cannot both create an order.
+  try {
+    await query("BEGIN", [])
 
-  return NextResponse.json({ order: order[0], message: "Payment processed" })
+    // Reserve the idempotency key first. If a concurrent request already inserted it,
+    // this will fail on the unique constraint and we can return the stored response.
+    await query(
+      "INSERT INTO idempotency_keys (user_id, idempotency_key) VALUES ($1, $2)",
+      [user.userId, idempotencyKey]
+    )
+
+    const order = await insertRow("orders", {
+      user_id: user.userId,
+      plan: plan,
+      amount: price,
+      status: "paid",
+    })
+
+    const responseBody = { order: order[0], message: "Payment processed" }
+
+    // Persist the response so subsequent retries with the same key return the same result.
+    await query(
+      "UPDATE idempotency_keys SET response_body = $1 WHERE user_id = $2 AND idempotency_key = $3",
+      [JSON.stringify(responseBody), user.userId, idempotencyKey]
+    )
+
+    await query("COMMIT", [])
+
+    return NextResponse.json(responseBody)
+  } catch (err) {
+    await query("ROLLBACK", [])
+
+    // If the failure was due to the unique constraint, another request already
+    // processed (or is processing) this idempotency key. Return the stored response
+    // if available.
+    const replay = await query(
+      "SELECT response_body FROM idempotency_keys WHERE user_id = $1 AND idempotency_key = $2",
+      [user.userId, idempotencyKey]
+    )
+    if (replay && replay.length > 0 && replay[0].response_body) {
+      return NextResponse.json(replay[0].response_body)
+    }
+
+    return NextResponse.json(
+      { error: "Request is already being processed. Please retry." },
+      { status: 409 }
+    )
+  }
 }
