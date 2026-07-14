@@ -44,6 +44,28 @@ const ALLOWED_TABLES = new Set([
   "orders",
 ])
 
+// Per-table allow-list of columns. Any column identifier coming from a
+// caller (filters, insert/update data) must be validated against this
+// list before being embedded into a query. This prevents identifier
+// injection and mass-assignment.
+const ALLOWED_COLUMNS: Record<string, Set<string>> = {
+  profiles: new Set([
+    "id", "email", "display_name", "role", "is_admin", "avatar_url", "created_at",
+  ]),
+  tasks: new Set([
+    "id", "user_id", "title", "description", "status", "priority", "created_at",
+  ]),
+  credits: new Set([
+    "id", "user_id", "balance", "last_redeemed_at",
+  ]),
+  settings: new Set([
+    "id", "user_id", "preferences", "notifications_enabled",
+  ]),
+  orders: new Set([
+    "id", "user_id", "amount", "status", "created_at",
+  ]),
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function assertTable(table: string): string {
@@ -51,6 +73,31 @@ function assertTable(table: string): string {
     throw new Error(`Invalid table: ${table}`)
   }
   return table
+}
+
+function assertColumn(table: string, column: string): string {
+  const cols = ALLOWED_COLUMNS[table]
+  if (!cols || !cols.has(column)) {
+    throw new Error(`Invalid column for table ${table}: ${column}`)
+  }
+  return column
+}
+
+function pickAllowedData(table: string, data: Record<string, any>): Record<string, any> {
+  const cols = ALLOWED_COLUMNS[table]
+  if (!cols) {
+    throw new Error(`Invalid table: ${table}`)
+  }
+  const out: Record<string, any> = {}
+  for (const key of Object.keys(data)) {
+    if (cols.has(key)) {
+      out[key] = data[key]
+    }
+  }
+  if (Object.keys(out).length === 0) {
+    throw new Error("No valid columns supplied")
+  }
+  return out
 }
 
 function assertUuid(id: string): string {
@@ -103,17 +150,19 @@ export async function query(table: string, filter?: string) {
     if (!parsed) {
       return sql!`SELECT * FROM ${sql!(t)}`
     }
+    const safeCol = assertColumn(t, parsed.col)
     if (parsed.op === "eq") {
-      return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(parsed.col)} = ${parsed.val}`
+      return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(safeCol)} = ${parsed.val}`
     }
-    return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(parsed.col)} ILIKE ${"%" + parsed.val + "%"}`
+    return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(safeCol)} ILIKE ${"%" + parsed.val + "%"}`
   }
   return sql!`SELECT * FROM ${sql!(t)}`
 }
 
 export async function getById(table: string, id: string) {
   if (USE_MEMORY) {
-    return (memDb[table] || []).filter(r => r.id === id)
+    const safeId = assertUuid(id)
+    return (memDb[table] || []).filter(r => r.id === safeId)
   }
   const t = assertTable(table)
   const safeId = assertUuid(id)
@@ -129,7 +178,8 @@ export async function insertRow(table: string, data: Record<string, any>) {
     return [row]
   }
   const t = assertTable(table)
-  return sql!`INSERT INTO ${sql!(t)} ${sql!(data)} RETURNING *`
+  const safeData = pickAllowedData(t, data)
+  return sql!`INSERT INTO ${sql!(t)} ${sql!(safeData)} RETURNING *`
 }
 
 export async function updateRow(table: string, id: string, data: Record<string, any>) {
@@ -142,13 +192,15 @@ export async function updateRow(table: string, id: string, data: Record<string, 
   }
   const t = assertTable(table)
   const safeId = assertUuid(id)
-  return sql!`UPDATE ${sql!(t)} SET ${sql!(data)} WHERE id = ${safeId} RETURNING *`
+  const safeData = pickAllowedData(t, data)
+  return sql!`UPDATE ${sql!(t)} SET ${sql!(safeData)} WHERE id = ${safeId} RETURNING *`
 }
 
 export async function deleteRow(table: string, id: string) {
   if (USE_MEMORY) {
     const rows = memDb[table] || []
-    memDb[table] = rows.filter(r => r.id !== id)
+    const safeId = assertUuid(id)
+    memDb[table] = rows.filter(r => r.id !== safeId)
     return []
   }
   const t = assertTable(table)
