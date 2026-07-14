@@ -52,7 +52,9 @@ CREATE POLICY "Users can update own profile" ON profiles
 CREATE POLICY "Users can delete own profile" ON profiles
   FOR DELETE USING (auth.uid() = id);
 
--- Tasks: policies keyed on user_id (fixed from prior incorrect 'id' reference)
+-- Tasks: policies keyed on user_id (ownership column), NOT the primary key id.
+-- The task's `id` is a random UUID and must never be used for auth checks;
+-- ownership is exclusively determined by the `user_id` column.
 CREATE POLICY "Users can view own tasks" ON tasks
   FOR SELECT USING (auth.uid() = user_id);
 CREATE POLICY "Users can insert own tasks" ON tasks
