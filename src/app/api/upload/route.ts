@@ -69,6 +69,27 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
+  // Reject oversized requests early based on Content-Length, before buffering.
+  // Note: infrastructure (reverse proxy / Next.js body size config) should
+  // also enforce a hard cap as defense-in-depth.
+  const contentLengthHeader = request.headers.get("content-length")
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader)
+    if (!Number.isFinite(contentLength) || contentLength < 0) {
+      return NextResponse.json({ error: "Invalid Content-Length" }, { status: 400 })
+    }
+    // Allow some overhead for multipart boundaries/headers on top of MAX_FILE_SIZE.
+    if (contentLength > MAX_FILE_SIZE + 1024) {
+      return NextResponse.json({ error: "File too large" }, { status: 413 })
+    }
+  } else {
+    // Require Content-Length so we can enforce a size cap before buffering.
+    return NextResponse.json(
+      { error: "Content-Length required" },
+      { status: 411 }
+    )
+  }
+
   const formData = await request.formData()
   const file = formData.get("file") as File
 
@@ -82,6 +103,12 @@ export async function POST(request: Request) {
 
   const bytes = await file.arrayBuffer()
   const buffer = Buffer.from(bytes)
+
+  // Defense-in-depth: re-check the actual buffered size in case file.size or
+  // Content-Length were missing/misreported.
+  if (buffer.length > MAX_FILE_SIZE) {
+    return NextResponse.json({ error: "File too large" }, { status: 413 })
+  }
 
   // Validate via magic bytes, not the client-supplied Content-Type
   const detectedMime = detectMimeFromMagicBytes(buffer)
