@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
 import { signToken } from "@/lib/auth"
+import bcrypt from "bcryptjs"
 
 // VULNERABILITY: Username enumeration, no rate limiting, default credentials
 // Scanner: auth_bypass_scanner (#13), rate_limit_scanner (#4)
@@ -21,15 +22,15 @@ export async function POST(request: Request) {
 
   const user = users[0]
 
-  // VULNERABILITY: Default credentials — admin/admin
-  // In a real app this would check a hashed password
-  if (email === "admin@vibetasks.com" && password === "admin") {
-    const token = signToken({ userId: user.id, email: user.email, role: "admin" })
-    return NextResponse.json({ token, user })
-  }
+  // Verify password against securely hashed value stored per-user.
+  // No static credential bypass — role is taken from the database record.
+  const hashedPassword = user.password_hash || user.passwordHash
+  const passwordValid =
+    typeof hashedPassword === "string" && hashedPassword.length > 0
+      ? await bcrypt.compare(password, hashedPassword)
+      : false
 
-  // Simplified password check (not production-ready)
-  if (password !== "password123") {
+  if (!passwordValid) {
     return NextResponse.json(
       { error: "Invalid password" },
       { status: 401 }
