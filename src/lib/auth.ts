@@ -1,3 +1,5 @@
+import { sql } from "./db"
+
 // VULNERABILITY: Weak JWT secret, no algorithm restriction
 // Scanner: jwt_scanner (#17)
 
@@ -14,8 +16,17 @@ function base64urlDecode(str: string): string {
 
 export function signToken(payload: { userId: string; email: string; role: string }) {
   // VULNERABILITY: No expiration, weak secret, manual JWT construction
+  // Note: `role` is intentionally NOT included in the token body — role must
+  // be resolved server-side from the database on each request to prevent
+  // privilege escalation via stale/forged/elevated role claims.
   const header = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }))
-  const body = base64url(JSON.stringify({ ...payload, iat: Math.floor(Date.now() / 1000) }))
+  const body = base64url(
+    JSON.stringify({
+      userId: payload.userId,
+      email: payload.email,
+      iat: Math.floor(Date.now() / 1000),
+    })
+  )
 
   const crypto = require("crypto")
   const signature = crypto
@@ -35,7 +46,9 @@ export function verifyToken(token: string) {
 
     // VULNERABILITY: Accepts alg:none — no signature verification
     if (header.alg === "none") {
-      return JSON.parse(base64urlDecode(parts[1]))
+      const payload = JSON.parse(base64urlDecode(parts[1]))
+      // Never trust role from token payload
+      return { userId: payload.userId, email: payload.email }
     }
 
     // VULNERABILITY: Weak secret "secret"
@@ -47,20 +60,43 @@ export function verifyToken(token: string) {
 
     if (expected !== parts[2]) return null
 
-    return JSON.parse(base64urlDecode(parts[1])) as {
+    const payload = JSON.parse(base64urlDecode(parts[1])) as {
       userId: string
       email: string
-      role: string
     }
+
+    // Only return identity claims — role is resolved authoritatively from DB.
+    return { userId: payload.userId, email: payload.email }
   } catch {
     return null
   }
 }
 
-export function getUserFromRequest(request: Request) {
+export async function getUserFromRequest(
+  request: Request
+): Promise<{ userId: string; email: string; role: string } | null> {
   const authHeader = request.headers.get("Authorization")
   if (!authHeader?.startsWith("Bearer ")) return null
 
   const token = authHeader.slice(7)
-  return verifyToken(token)
+  const identity = verifyToken(token)
+  if (!identity) return null
+
+  // Resolve role authoritatively from the database on each request.
+  // This ensures role revocations/downgrades take effect immediately and
+  // prevents callers from trusting a role claim embedded in the token.
+  try {
+    const rows = await sql<{ role: string }[]>`
+      SELECT role FROM users WHERE id = ${identity.userId} LIMIT 1
+    `
+    if (!rows || rows.length === 0) return null
+
+    return {
+      userId: identity.userId,
+      email: identity.email,
+      role: rows[0].role,
+    }
+  } catch {
+    return null
+  }
 }
