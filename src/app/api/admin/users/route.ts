@@ -8,6 +8,21 @@ type Role = (typeof ALLOWED_ROLES)[number]
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
+// Explicit allowlist of fields safe to return to admin clients.
+// Never include password hashes, tokens, MFA secrets, or internal flags.
+function serializeProfile(profile: Record<string, unknown> | null | undefined) {
+  if (!profile) return null
+  return {
+    id: profile.id,
+    email: profile.email,
+    username: profile.username,
+    display_name: profile.display_name,
+    role: profile.role,
+    created_at: profile.created_at,
+    updated_at: profile.updated_at,
+  }
+}
+
 async function requireAdmin(request: Request) {
   const authUser = await getUserFromRequest(request)
   if (!authUser) {
@@ -28,7 +43,8 @@ export async function GET(request: Request) {
   if (auth.error) return auth.error
 
   const users = await query("profiles")
-  return NextResponse.json(users)
+  const safeUsers = Array.isArray(users) ? users.map(serializeProfile) : []
+  return NextResponse.json(safeUsers)
 }
 
 export async function PATCH(request: Request) {
@@ -63,5 +79,5 @@ export async function PATCH(request: Request) {
     at: new Date().toISOString(),
   })
 
-  return NextResponse.json(updated[0])
+  return NextResponse.json(serializeProfile(updated[0]))
 }
