@@ -42,6 +42,14 @@ ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE credits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
 
+-- Force RLS to apply even to table owners (defense-in-depth; service_role still bypasses)
+ALTER TABLE tasks FORCE ROW LEVEL SECURITY;
+
+-- Ensure anonymous role has no implicit access to tasks; only authenticated users
+-- may reach the table, and even then RLS policies below constrain them to their own rows.
+REVOKE ALL ON TABLE tasks FROM anon, public;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tasks TO authenticated;
+
 -- Profiles: users can only access their own profile row (profiles.id = auth.uid())
 CREATE POLICY "Users can view own profile" ON profiles
   FOR SELECT USING (auth.uid() = id);
@@ -55,14 +63,16 @@ CREATE POLICY "Users can delete own profile" ON profiles
 -- Tasks: policies keyed on user_id (ownership column), NOT the primary key id.
 -- The task's `id` is a random UUID and must never be used for auth checks;
 -- ownership is exclusively determined by the `user_id` column.
+-- Policies are scoped to the `authenticated` role so anonymous requests are
+-- rejected outright and PostgREST enforces RLS when the app uses the user's JWT.
 CREATE POLICY "Users can view own tasks" ON tasks
-  FOR SELECT USING (auth.uid() = user_id);
+  FOR SELECT TO authenticated USING (auth.uid() = user_id);
 CREATE POLICY "Users can insert own tasks" ON tasks
-  FOR INSERT WITH CHECK (auth.uid() = user_id);
+  FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
 CREATE POLICY "Users can update own tasks" ON tasks
-  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+  FOR UPDATE TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 CREATE POLICY "Users can delete own tasks" ON tasks
-  FOR DELETE USING (auth.uid() = user_id);
+  FOR DELETE TO authenticated USING (auth.uid() = user_id);
 
 -- Credits: only the owning user can read/modify their credit row
 CREATE POLICY "Users can view own credits" ON credits
