@@ -2,6 +2,13 @@ import { NextResponse } from "next/server"
 import { getById, updateRow, deleteRow } from "@/lib/db"
 import { getUserFromRequest } from "@/lib/auth"
 
+async function getOwnedTask(id: string, userId: string) {
+  const task = await getById("tasks", id)
+  if (!task || task.length === 0) return null
+  if (task[0].user_id !== userId) return null
+  return task[0]
+}
+
 export async function GET(
   request: Request,
   { params }: { params: { id: string } }
@@ -11,17 +18,12 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
-  const task = await getById("tasks", params.id)
-
-  if (!task || task.length === 0) {
+  const task = await getOwnedTask(params.id, user.id)
+  if (!task) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 })
   }
 
-  if (task[0].user_id !== user.id) {
-    return NextResponse.json({ error: "Task not found" }, { status: 404 })
-  }
-
-  return NextResponse.json(task[0])
+  return NextResponse.json(task)
 }
 
 export async function PUT(
@@ -33,11 +35,8 @@ export async function PUT(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
-  const existing = await getById("tasks", params.id)
-  if (!existing || existing.length === 0) {
-    return NextResponse.json({ error: "Task not found" }, { status: 404 })
-  }
-  if (existing[0].user_id !== user.id) {
+  const existing = await getOwnedTask(params.id, user.id)
+  if (!existing) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 })
   }
 
@@ -64,11 +63,8 @@ export async function DELETE(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
-  const existing = await getById("tasks", params.id)
-  if (!existing || existing.length === 0) {
-    return NextResponse.json({ error: "Task not found" }, { status: 404 })
-  }
-  if (existing[0].user_id !== user.id) {
+  const existing = await getOwnedTask(params.id, user.id)
+  if (!existing) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 })
   }
 
