@@ -1,9 +1,17 @@
 import { NextResponse } from "next/server"
 import { lookup } from "dns/promises"
 import net from "net"
+import https from "https"
 
 const MAX_BYTES = 2 * 1024 * 1024 // 2MB cap
 const FETCH_TIMEOUT_MS = 5000
+
+// Optional allowlist of trusted hostnames (comma-separated env var).
+// If set, only these hostnames are permitted.
+const ALLOWED_HOSTS = (process.env.AVATAR_ALLOWED_HOSTS || "")
+  .split(",")
+  .map((h) => h.trim().toLowerCase())
+  .filter(Boolean)
 
 function ipIsPrivateOrReserved(ip: string): boolean {
   if (net.isIP(ip) === 0) return true
@@ -36,7 +44,9 @@ function ipIsPrivateOrReserved(ip: string): boolean {
   return false
 }
 
-async function isSafeUrl(url: string): Promise<{ ok: boolean; reason?: string }> {
+async function resolveSafeAddress(
+  url: string,
+): Promise<{ ok: true; address: string; family: number; hostname: string; parsed: URL } | { ok: false; reason: string }> {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -48,17 +58,44 @@ async function isSafeUrl(url: string): Promise<{ ok: boolean; reason?: string }>
     return { ok: false, reason: "Only https URLs are allowed" }
   }
 
+  // Reject embedded credentials
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "URL must not contain credentials" }
+  }
+
+  // Restrict to default https port (or explicit 443)
+  if (parsed.port && parsed.port !== "443") {
+    return { ok: false, reason: "Only port 443 is allowed" }
+  }
+
   const hostname = parsed.hostname
+
+  // Enforce allowlist if configured
+  if (ALLOWED_HOSTS.length > 0) {
+    const host = hostname.toLowerCase()
+    const allowed = ALLOWED_HOSTS.some(
+      (h) => host === h || host.endsWith("." + h),
+    )
+    if (!allowed) {
+      return { ok: false, reason: "Host is not on the allowlist" }
+    }
+  }
 
   // If host is a literal IP, validate it directly
   if (net.isIP(hostname) !== 0) {
     if (ipIsPrivateOrReserved(hostname)) {
       return { ok: false, reason: "Target address is not permitted" }
     }
-    return { ok: true }
+    return {
+      ok: true,
+      address: hostname,
+      family: net.isIP(hostname),
+      hostname,
+      parsed,
+    }
   }
 
-  // Resolve DNS and reject if any resolved address is private/reserved
+  // Resolve DNS and reject if any resolved address is private/reserved.
   try {
     const addrs = await lookup(hostname, { all: true })
     if (!addrs.length) return { ok: false, reason: "DNS resolution failed" }
@@ -67,11 +104,67 @@ async function isSafeUrl(url: string): Promise<{ ok: boolean; reason?: string }>
         return { ok: false, reason: "Target address is not permitted" }
       }
     }
+    // Pin to the first resolved address to prevent DNS rebinding between
+    // validation and fetch. The connection is made to this IP, and TLS
+    // SNI/Host header still use the original hostname.
+    const first = addrs[0]
+    return {
+      ok: true,
+      address: first.address,
+      family: first.family,
+      hostname,
+      parsed,
+    }
   } catch {
     return { ok: false, reason: "DNS resolution failed" }
   }
+}
 
-  return { ok: true }
+// Fetch over HTTPS pinned to a specific IP address to defeat DNS rebinding.
+function fetchPinned(
+  parsed: URL,
+  address: string,
+  signal: AbortSignal,
+): Promise<{ statusCode: number; contentType: string; stream: NodeJS.ReadableStream }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        method: "GET",
+        host: address, // connect directly to validated IP
+        servername: parsed.hostname, // TLS SNI uses real hostname
+        port: 443,
+        path: parsed.pathname + parsed.search,
+        headers: {
+          host: parsed.hostname,
+          accept: "image/*",
+        },
+        // Do not follow redirects
+      },
+      (res) => {
+        // Reject redirects explicitly
+        if (
+          res.statusCode &&
+          res.statusCode >= 300 &&
+          res.statusCode < 400
+        ) {
+          res.resume()
+          reject(new Error("Redirects are not allowed"))
+          return
+        }
+        resolve({
+          statusCode: res.statusCode || 0,
+          contentType: (res.headers["content-type"] as string) || "",
+          stream: res,
+        })
+      },
+    )
+
+    req.on("error", reject)
+    signal.addEventListener("abort", () => {
+      req.destroy(new Error("Request aborted"))
+    })
+    req.end()
+  })
 }
 
 export async function GET(request: Request) {
@@ -82,23 +175,24 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "URL required" }, { status: 400 })
   }
 
-  const safety = await isSafeUrl(url)
-  if (!safety.ok) {
-    return NextResponse.json({ error: safety.reason || "URL not allowed" }, { status: 400 })
+  const resolved = await resolveSafeAddress(url)
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.reason || "URL not allowed" }, { status: 400 })
   }
 
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
 
   try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      redirect: "error", // do not follow redirects (would bypass validation)
-    })
-    const contentType = response.headers.get("content-type") || ""
+    const { contentType, stream } = await fetchPinned(
+      resolved.parsed,
+      resolved.address,
+      controller.signal,
+    )
 
     if (!contentType.startsWith("image/")) {
       // Never proxy non-image content back to the caller.
+      stream.resume()
       return NextResponse.json(
         { error: "Resource is not an image" },
         { status: 415 },
@@ -106,32 +200,34 @@ export async function GET(request: Request) {
     }
 
     // Enforce size cap while reading the body
-    const reader = response.body?.getReader()
-    if (!reader) {
-      return NextResponse.json({ error: "Empty response" }, { status: 502 })
-    }
-
-    const chunks: Uint8Array[] = []
+    const chunks: Buffer[] = []
     let received = 0
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value) {
-        received += value.byteLength
+    let tooLarge = false
+
+    await new Promise<void>((resolve, reject) => {
+      stream.on("data", (chunk: Buffer) => {
+        if (tooLarge) return
+        received += chunk.byteLength
         if (received > MAX_BYTES) {
-          try {
-            await reader.cancel()
-          } catch {}
-          return NextResponse.json(
-            { error: "Response too large" },
-            { status: 413 },
-          )
+          tooLarge = true
+          ;(stream as any).destroy?.()
+          resolve()
+          return
         }
-        chunks.push(value)
-      }
+        chunks.push(chunk)
+      })
+      stream.on("end", () => resolve())
+      stream.on("error", reject)
+    })
+
+    if (tooLarge) {
+      return NextResponse.json(
+        { error: "Response too large" },
+        { status: 413 },
+      )
     }
 
-    const buffer = Buffer.concat(chunks.map((c) => Buffer.from(c)))
+    const buffer = Buffer.concat(chunks)
     return new Response(buffer, {
       headers: { "Content-Type": contentType },
     })
