@@ -33,9 +33,35 @@ const USE_MEMORY = !process.env.DATABASE_URL
 // Only connect to Postgres if DATABASE_URL is set
 const sql = USE_MEMORY ? null : postgres(process.env.DATABASE_URL!)
 
+// Allow-list of tables that helpers may touch. Any table name coming from
+// a caller is validated against this list before being embedded (via the
+// postgres.js identifier helper) into a query.
+const ALLOWED_TABLES = new Set([
+  "profiles",
+  "tasks",
+  "credits",
+  "settings",
+  "orders",
+])
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function assertTable(table: string): string {
+  if (!ALLOWED_TABLES.has(table)) {
+    throw new Error(`Invalid table: ${table}`)
+  }
+  return table
+}
+
+function assertUuid(id: string): string {
+  if (typeof id !== "string" || !UUID_RE.test(id)) {
+    throw new Error("Invalid id: expected UUID")
+  }
+  return id
+}
+
 // Simple filter evaluator for in-memory mode
 // Handles: "status = 'pending'", "email = 'alice@example.com'", "user_id = '...'"
-// VULNERABILITY: Still demonstrates SQL concat pattern for SAST scanners
 function evalFilter(rows: any[], filter: string): any[] {
   // Match simple "column = 'value'" or "column ILIKE '%value%'"
   const eqMatch = filter.match(/^(\w+)\s*=\s*'([^']*)'$/)
@@ -51,25 +77,47 @@ function evalFilter(rows: any[], filter: string): any[] {
   return rows
 }
 
+// Parse a simple "column = 'value'" or "column ILIKE '%value%'" filter into
+// a safely-parameterized query fragment. Falls back to no-op (returns all
+// rows) if the filter does not match a recognized shape.
+function parseFilterToParams(filter: string): { col: string; val: string; op: "eq" | "ilike" } | null {
+  const eqMatch = filter.match(/^(\w+)\s*=\s*'([^']*)'$/)
+  if (eqMatch) {
+    return { col: eqMatch[1], val: eqMatch[2], op: "eq" }
+  }
+  const ilikeMatch = filter.match(/^(\w+)\s+ILIKE\s+'%([^%]*)%'$/i)
+  if (ilikeMatch) {
+    return { col: ilikeMatch[1], val: ilikeMatch[2], op: "ilike" }
+  }
+  return null
+}
+
 export async function query(table: string, filter?: string) {
-  // VULNERABILITY: SQL injection via string concatenation
-  // Scanner: active_injection_scanner (#2), injection_targeted strategy (#46)
   if (USE_MEMORY) {
     const rows = memDb[table] || []
     return filter ? evalFilter(rows, filter) : rows
   }
+  const t = assertTable(table)
   if (filter) {
-    return sql!.unsafe(`SELECT * FROM ${table} WHERE ${filter}`)
+    const parsed = parseFilterToParams(filter)
+    if (!parsed) {
+      return sql!`SELECT * FROM ${sql!(t)}`
+    }
+    if (parsed.op === "eq") {
+      return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(parsed.col)} = ${parsed.val}`
+    }
+    return sql!`SELECT * FROM ${sql!(t)} WHERE ${sql!(parsed.col)} ILIKE ${"%" + parsed.val + "%"}`
   }
-  return sql!.unsafe(`SELECT * FROM ${table}`)
+  return sql!`SELECT * FROM ${sql!(t)}`
 }
 
 export async function getById(table: string, id: string) {
-  // VULNERABILITY: No parameterized query
   if (USE_MEMORY) {
     return (memDb[table] || []).filter(r => r.id === id)
   }
-  return sql!.unsafe(`SELECT * FROM ${table} WHERE id = '${id}'`)
+  const t = assertTable(table)
+  const safeId = assertUuid(id)
+  return sql!`SELECT * FROM ${sql!(t)} WHERE id = ${safeId}`
 }
 
 export async function insertRow(table: string, data: Record<string, any>) {
@@ -80,9 +128,8 @@ export async function insertRow(table: string, data: Record<string, any>) {
     memDb[table].push(row)
     return [row]
   }
-  const keys = Object.keys(data).join(", ")
-  const values = Object.values(data).map(v => `'${v}'`).join(", ")
-  return sql!.unsafe(`INSERT INTO ${table} (${keys}) VALUES (${values}) RETURNING *`)
+  const t = assertTable(table)
+  return sql!`INSERT INTO ${sql!(t)} ${sql!(data)} RETURNING *`
 }
 
 export async function updateRow(table: string, id: string, data: Record<string, any>) {
@@ -93,8 +140,9 @@ export async function updateRow(table: string, id: string, data: Record<string, 
     rows[idx] = { ...rows[idx], ...data }
     return [rows[idx]]
   }
-  const sets = Object.entries(data).map(([k, v]) => `${k} = '${v}'`).join(", ")
-  return sql!.unsafe(`UPDATE ${table} SET ${sets} WHERE id = '${id}' RETURNING *`)
+  const t = assertTable(table)
+  const safeId = assertUuid(id)
+  return sql!`UPDATE ${sql!(t)} SET ${sql!(data)} WHERE id = ${safeId} RETURNING *`
 }
 
 export async function deleteRow(table: string, id: string) {
@@ -103,7 +151,9 @@ export async function deleteRow(table: string, id: string) {
     memDb[table] = rows.filter(r => r.id !== id)
     return []
   }
-  return sql!.unsafe(`DELETE FROM ${table} WHERE id = '${id}'`)
+  const t = assertTable(table)
+  const safeId = assertUuid(id)
+  return sql!`DELETE FROM ${sql!(t)} WHERE id = ${safeId}`
 }
 
 export default sql
