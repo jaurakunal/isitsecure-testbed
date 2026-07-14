@@ -9,6 +9,10 @@ const PLAN_PRICES: Record<string, number> = {
   enterprise: 99.99,
 }
 
+// Explicit allow-list of plan identifiers that clients are permitted to select.
+// Any plan not in this set (including internal/test plans) must be rejected.
+const PUBLIC_PLANS: ReadonlySet<string> = new Set(["basic", "pro", "enterprise"])
+
 // Basic validation for Idempotency-Key header format.
 const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{16,128}$/
 
@@ -37,10 +41,15 @@ export async function POST(request: Request) {
 
   const body = await request.json()
 
-  // Only accept the plan identifier from the client; look up price server-side.
+  // Only accept the plan identifier from the client; validate against the
+  // public allow-list and look up price server-side.
   const { plan } = body
 
-  if (typeof plan !== "string" || !Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan)) {
+  if (
+    typeof plan !== "string" ||
+    !PUBLIC_PLANS.has(plan) ||
+    !Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan)
+  ) {
     return NextResponse.json({ error: "Invalid plan" }, { status: 400 })
   }
 
