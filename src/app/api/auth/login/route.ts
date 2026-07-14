@@ -54,6 +54,24 @@ const DUMMY_BCRYPT_HASH =
 
 const GENERIC_AUTH_ERROR = "Invalid email or password"
 
+// Explicit DTO: only expose non-sensitive fields to clients.
+// Never spread the raw DB row — future columns must be opted-in here.
+type PublicUser = {
+  id: unknown
+  email: unknown
+  display_name: unknown
+  role: unknown
+}
+
+function toPublicUser(user: Record<string, unknown>): PublicUser {
+  return {
+    id: user.id,
+    email: user.email,
+    display_name: user.display_name ?? user.displayName ?? null,
+    role: user.role,
+  }
+}
+
 export async function POST(request: Request) {
   const { email, password } = await request.json()
 
@@ -110,7 +128,7 @@ export async function POST(request: Request) {
   if (normalizedEmail) resetKey(`email:${normalizedEmail}`)
 
   const token = signToken({ userId: user.id, email: user.email, role: user.role })
-  // Avoid returning the password hash in the response.
-  const { password_hash: _ph, ...safeUser } = user as Record<string, unknown>
+  // Return only an explicit, minimal DTO — never the raw DB row.
+  const safeUser = toPublicUser(user as Record<string, unknown>)
   return NextResponse.json({ token, user: safeUser })
 }
