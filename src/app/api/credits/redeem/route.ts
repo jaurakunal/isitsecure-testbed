@@ -6,6 +6,8 @@ import { query, updateRow } from "@/lib/db"
 // Scanner: race_condition_scanner (#21), guided_dast: race_condition (#48)
 // Scanner: llm_code_reviewer via financial_operation trigger (#50)
 
+const MAX_REDEEM_AMOUNT = 1_000_000
+
 export async function POST(request: Request) {
   const user = getUserFromRequest(request)
   if (!user) {
@@ -13,6 +15,20 @@ export async function POST(request: Request) {
   }
 
   const { amount } = await request.json()
+
+  // Validate amount: must be a positive, finite integer within allowed range
+  if (
+    typeof amount !== "number" ||
+    !Number.isFinite(amount) ||
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    amount > MAX_REDEEM_AMOUNT
+  ) {
+    return NextResponse.json(
+      { error: "Invalid amount: must be a positive integer" },
+      { status: 400 }
+    )
+  }
 
   // VULNERABILITY: TOCTOU — read balance, then deduct, no transaction/lock
   // Concurrent requests can both read balance=100, both deduct 100, resulting in -100
