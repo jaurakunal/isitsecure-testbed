@@ -97,7 +97,11 @@ export async function POST(request: Request) {
   const extension = ALLOWED_TYPES[detectedMime]
   const randomName = crypto.randomBytes(16).toString("hex") + extension
 
-  const uploadDir = path.join(process.cwd(), "public", "uploads")
+  // Store uploads OUTSIDE of `public/` so they are never served directly by
+  // Next.js from the app origin. They must be fetched via an authenticated
+  // download route that sets an explicit Content-Type and
+  // Content-Disposition: attachment header.
+  const uploadDir = path.join(process.cwd(), "private-uploads")
   await mkdir(uploadDir, { recursive: true })
 
   const destPath = path.join(uploadDir, randomName)
@@ -109,7 +113,11 @@ export async function POST(request: Request) {
   await writeFile(destPath, buffer)
 
   return NextResponse.json({
-    url: `/uploads/${randomName}`,
+    // Served through a controlled download route rather than statically from
+    // the app origin. That route is responsible for setting
+    // `Content-Type: <detectedMime>` and
+    // `Content-Disposition: attachment; filename="..."`.
+    url: `/api/uploads/${randomName}`,
     size: buffer.length,
   })
 }
