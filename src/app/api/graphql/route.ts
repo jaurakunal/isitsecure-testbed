@@ -126,26 +126,14 @@ export async function POST(request: Request) {
     )
   }
 
-  // Introspection: disabled in production, admin-only otherwise
+  // Introspection is disabled entirely. Do not leak schema information to any
+  // caller — including authenticated admins — via this endpoint. Schema access
+  // should be obtained out-of-band (e.g. checked-in SDL) by trusted operators.
   if (gqlQuery.includes("__schema") || gqlQuery.includes("__type")) {
-    if (process.env.NODE_ENV === "production" || user.role !== "admin") {
-      return NextResponse.json(
-        { errors: [{ message: "Introspection is disabled" }] },
-        { status: 403 }
-      )
-    }
-    return NextResponse.json({
-      data: {
-        __schema: {
-          types: [
-            { name: "Query", fields: ["tasks", "users", "task"] },
-            { name: "Mutation", fields: ["createTask", "deleteTask"] },
-            { name: "Task", fields: ["id", "title", "description", "user"] },
-            { name: "User", fields: ["id", "email", "tasks", "role"] },
-          ],
-        },
-      },
-    })
+    return NextResponse.json(
+      { errors: [{ message: "Introspection is disabled" }] },
+      { status: 403 }
+    )
   }
 
   // Admin-only fields (e.g. listing all users)
