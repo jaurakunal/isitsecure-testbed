@@ -29,8 +29,9 @@ export async function POST(request: Request) {
   const amount = PRICE_CATALOG[plan]
 
   // Orders are created as 'pending' and should only transition to 'paid' via a
-  // verified payment provider webhook (e.g. Stripe). This route no longer
-  // marks orders as paid based on client input.
+  // verified payment provider webhook (e.g. Stripe) with signature validation,
+  // or a successful server-to-server capture response. This route must never
+  // mark orders as paid based on client input.
   const order = await insertRow("orders", {
     user_id: user.userId,
     plan: plan,
@@ -38,5 +39,9 @@ export async function POST(request: Request) {
     status: "pending",
   })
 
-  return NextResponse.json({ order: order[0], message: "Order created" })
+  return NextResponse.json({
+    order: order[0],
+    status: "pending",
+    message: "Order created. Complete payment to activate.",
+  })
 }
