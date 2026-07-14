@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server"
+import bcrypt from "bcryptjs"
 import { query } from "@/lib/db"
 import { signToken } from "@/lib/auth"
-
-// VULNERABILITY: Username enumeration, no rate limiting
-// Scanner: auth_bypass_scanner (#13), rate_limit_scanner (#4)
 
 // In-memory rate limit store. For production/multi-instance, replace with Redis.
 type RateEntry = { count: number; firstAttempt: number; lockedUntil?: number }
@@ -49,6 +47,13 @@ function getClientIp(request: Request): string {
   return "unknown"
 }
 
+// Precomputed dummy bcrypt hash used to keep timing similar when the user does not exist.
+// This is a hash of a random string; it will never match any submitted password.
+const DUMMY_BCRYPT_HASH =
+  "$2b$12$CwTycUXWue0Thq9StjUM0uJ8e6iC3F1qF3f5m3o6vY5n1z9Y5m5mS"
+
+const GENERIC_AUTH_ERROR = "Invalid email or password"
+
 export async function POST(request: Request) {
   const { email, password } = await request.json()
 
@@ -74,25 +79,30 @@ export async function POST(request: Request) {
     }
   }
 
-  const users = await query("profiles", `email = '${email}'`)
-
-  // VULNERABILITY: Different error messages for "user not found" vs "wrong password"
-  // Scanner: auth_bypass_scanner — username enumeration
-  if (!users || users.length === 0) {
-    return NextResponse.json(
-      { error: "No account found with that email" },
-      { status: 404 }
-    )
+  if (!normalizedEmail || typeof password !== "string" || password.length === 0) {
+    // Still perform a dummy compare to equalize timing.
+    await bcrypt.compare("invalid", DUMMY_BCRYPT_HASH)
+    return NextResponse.json({ error: GENERIC_AUTH_ERROR }, { status: 401 })
   }
 
-  const user = users[0]
+  const users = await query("profiles", `email = '${normalizedEmail}'`)
 
-  // Simplified password check (not production-ready)
-  if (password !== "password123") {
-    return NextResponse.json(
-      { error: "Invalid password" },
-      { status: 401 }
-    )
+  const user = users && users.length > 0 ? users[0] : null
+
+  // Always perform a bcrypt compare to avoid leaking user existence via timing.
+  const storedHash: string =
+    (user && typeof user.password_hash === "string" && user.password_hash) ||
+    DUMMY_BCRYPT_HASH
+
+  let passwordOk = false
+  try {
+    passwordOk = await bcrypt.compare(password, storedHash)
+  } catch {
+    passwordOk = false
+  }
+
+  if (!user || !passwordOk) {
+    return NextResponse.json({ error: GENERIC_AUTH_ERROR }, { status: 401 })
   }
 
   // Successful login — clear rate limit counters for this identity.
@@ -100,5 +110,7 @@ export async function POST(request: Request) {
   if (normalizedEmail) resetKey(`email:${normalizedEmail}`)
 
   const token = signToken({ userId: user.id, email: user.email, role: user.role })
-  return NextResponse.json({ token, user })
+  // Avoid returning the password hash in the response.
+  const { password_hash: _ph, ...safeUser } = user as Record<string, unknown>
+  return NextResponse.json({ token, user: safeUser })
 }
