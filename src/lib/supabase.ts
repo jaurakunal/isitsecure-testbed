@@ -1,13 +1,32 @@
 import { createClient } from "@supabase/supabase-js"
 
-// VULNERABILITY: Supabase keys exposed in client-side code
-// Scanner: endpoint_discovery (extracts anon key), session_scanner (#5)
+// Public values — safe to expose to the client.
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://abcdefghijklmnop.supabase.co"
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFiY2RlZmdoaWprbG1ub3AiLCJyb2xlIjoiYW5vbiIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoyMDAwMDAwMDAwfQ.fake-anon-key-for-testing"
+if (!supabaseUrl || !supabaseAnonKey) {
+  throw new Error("Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY environment variables")
+}
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
-// VULNERABILITY: Service role key used in client-importable module
-const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFiY2RlZmdoaWprbG1ub3AiLCJyb2xlIjoic2VydmljZV9yb2xlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjIwMDAwMDAwMDB9.fake-service-key-for-testing"
-export const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey)
+// Server-only admin client. The service role key bypasses RLS and must NEVER
+// be bundled into client-side code. Guard against accidental browser imports
+// and load the key exclusively from a server-side environment variable.
+export function createSupabaseAdmin() {
+  if (typeof window !== "undefined") {
+    throw new Error("supabaseAdmin must not be used in the browser")
+  }
+
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!serviceRoleKey) {
+    throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY environment variable")
+  }
+
+  return createClient(supabaseUrl!, serviceRoleKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  })
+}
