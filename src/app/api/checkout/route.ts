@@ -68,14 +68,20 @@ export async function POST(request: Request) {
       [user.userId, idempotencyKey]
     )
 
+    // Create the order in a pending state. The order MUST NOT be marked "paid"
+    // here — that transition may only happen from a signature-verified webhook
+    // delivered by the payment provider after a successful charge.
     const order = await insertRow("orders", {
       user_id: user.userId,
       plan: plan,
       amount: price,
-      status: "paid",
+      status: "pending",
     })
 
-    const responseBody = { order: order[0], message: "Payment processed" }
+    const responseBody = {
+      order: order[0],
+      message: "Order created; awaiting payment",
+    }
 
     // Persist the response so subsequent retries with the same key return the same result.
     await query(
