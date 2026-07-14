@@ -36,23 +36,31 @@ CREATE TABLE settings (
   notifications_enabled BOOLEAN DEFAULT true
 );
 
--- Enable RLS on tasks and add per-operation policies scoped to the owner
+-- Enable RLS on tasks and add per-operation policies scoped to the owner.
+-- FORCE ensures RLS applies even to the table owner role.
 ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tasks FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own tasks" ON tasks
-  FOR SELECT USING (auth.uid() = user_id);
+  FOR SELECT
+  USING (auth.uid() = user_id);
 
 CREATE POLICY "Users can insert own tasks" ON tasks
-  FOR INSERT WITH CHECK (auth.uid() = user_id);
+  FOR INSERT
+  WITH CHECK (auth.uid() = user_id);
 
 CREATE POLICY "Users can update own tasks" ON tasks
-  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+  FOR UPDATE
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
 
 CREATE POLICY "Users can delete own tasks" ON tasks
-  FOR DELETE USING (auth.uid() = user_id);
+  FOR DELETE
+  USING (auth.uid() = user_id);
 
 -- Enable RLS on profiles: users can only access their own profile row
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE profiles FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own profile" ON profiles
   FOR SELECT USING (auth.uid() = id);
@@ -66,12 +74,14 @@ CREATE POLICY "Users can update own profile" ON profiles
 -- Enable RLS on credits: read-only to owner; mutations should go through
 -- privileged server-side code using the service role (which bypasses RLS).
 ALTER TABLE credits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE credits FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own credits" ON credits
   FOR SELECT USING (auth.uid() = user_id);
 
 -- Enable RLS on settings: full per-operation access scoped to owner
 ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own settings" ON settings
   FOR SELECT USING (auth.uid() = user_id);
