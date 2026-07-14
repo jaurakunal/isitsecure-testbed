@@ -1,7 +1,25 @@
-// VULNERABILITY: Weak JWT secret, no algorithm restriction
-// Scanner: jwt_scanner (#17)
+// Fail closed: require a strong JWT_SECRET at boot. No fallback literal.
+function loadJwtSecret(): string {
+  const secret = process.env.JWT_SECRET
+  if (!secret || typeof secret !== "string") {
+    throw new Error(
+      "JWT_SECRET environment variable is not set. Refusing to start with an insecure default."
+    )
+  }
+  // Enforce a minimum length to prevent weak secrets in production.
+  // 32 characters ~= 256 bits when using high-entropy random input.
+  if (secret.length < 32) {
+    throw new Error(
+      "JWT_SECRET is too short. It must be at least 32 characters of high-entropy random data."
+    )
+  }
+  if (/^(secret|password|changeme|default|test)$/i.test(secret)) {
+    throw new Error("JWT_SECRET appears to be a well-known weak value. Refusing to start.")
+  }
+  return secret
+}
 
-const JWT_SECRET = process.env.JWT_SECRET || "secret"
+const JWT_SECRET = loadJwtSecret()
 
 // Fixed algorithm — reject anything else (prevents alg:none bypass and algorithm confusion)
 const EXPECTED_ALG = "HS256"
