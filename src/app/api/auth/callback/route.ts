@@ -4,18 +4,34 @@ import { createServerClient } from "@supabase/ssr"
 
 // Only allow redirects to safe, internal, relative paths.
 function sanitizeRedirect(target: string | null): string {
-  if (!target) return "/"
+  if (!target || typeof target !== "string") return "/"
+  // Reject control characters and whitespace which can be used to smuggle
+  // schemes past naive parsers (e.g. "/\tjavascript:...").
+  if (/[\x00-\x1F\x7F\s]/.test(target)) return "/"
   // Must be a relative path starting with a single "/", and not a protocol-relative URL ("//...")
   // or a path that tries to escape via backslashes.
   if (
-    typeof target !== "string" ||
     !target.startsWith("/") ||
     target.startsWith("//") ||
-    target.startsWith("/\\")
+    target.startsWith("/\\") ||
+    target.includes("\\")
   ) {
     return "/"
   }
   return target
+}
+
+// Defense in depth: resolve the target against the app origin and confirm the
+// final URL is still on that origin. Any absolute URL supplied as `target`
+// (e.g. "https://evil.com/x") would otherwise be honored by `new URL()`.
+function buildSafeRedirectUrl(target: string, base: string): string {
+  const safeTarget = sanitizeRedirect(target)
+  const baseUrl = new URL(base)
+  const resolved = new URL(safeTarget, baseUrl)
+  if (resolved.origin !== baseUrl.origin) {
+    return new URL("/", baseUrl).toString()
+  }
+  return resolved.toString()
 }
 
 export async function GET(request: Request) {
@@ -73,6 +89,7 @@ export async function GET(request: Request) {
     secure: process.env.NODE_ENV === "production",
   })
 
-  // Only redirect to a validated internal relative path.
-  return NextResponse.redirect(new URL(redirectTo, base).toString())
+  // Only redirect to a validated internal relative path, with a final
+  // same-origin check as defense in depth.
+  return NextResponse.redirect(buildSafeRedirectUrl(redirectTo, base))
 }
