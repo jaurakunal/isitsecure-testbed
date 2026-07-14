@@ -63,6 +63,16 @@ const ALLOWED_UPDATE_COLUMNS: Record<string, Set<string>> = {
   orders: new Set(["items", "total", "status"]),
 }
 
+// Allowlist of columns per table that may appear in a filter (WHERE clause).
+// Any column referenced by query() must be in this set.
+const ALLOWED_FILTER_COLUMNS: Record<string, Set<string>> = {
+  profiles: new Set(["id", "email", "display_name", "role", "is_admin", "created_at"]),
+  tasks: new Set(["id", "user_id", "title", "status", "priority", "created_at"]),
+  credits: new Set(["id", "user_id", "balance", "last_redeemed_at"]),
+  settings: new Set(["id", "user_id", "notifications_enabled"]),
+  orders: new Set(["id", "user_id", "status", "total", "created_at"]),
+}
+
 function assertAllowedTable(table: string): void {
   if (!ALLOWED_TABLES.has(table)) {
     throw new Error(`Table not allowed: ${table}`)
@@ -97,35 +107,54 @@ function pickAllowedUpdateColumns(table: string, data: Record<string, any>): Rec
   return out
 }
 
-// Simple filter evaluator for in-memory mode
-// Handles: "status = 'pending'", "email = 'alice@example.com'", "user_id = '...'"
-// VULNERABILITY: Still demonstrates SQL concat pattern for SAST scanners
-function evalFilter(rows: any[], filter: string): any[] {
-  // Match simple "column = 'value'" or "column ILIKE '%value%'"
-  const eqMatch = filter.match(/^(\w+)\s*=\s*'([^']*)'$/)
-  if (eqMatch) {
-    const [, col, val] = eqMatch
-    return rows.filter(r => String(r[col]) === val)
+// Structured filter type. Callers must pass a validated column name and value;
+// values are always bound via parameterized queries.
+export type QueryFilter =
+  | { column: string; op?: "eq"; value: any }
+  | { column: string; op: "ilike"; value: string }
+
+function assertAllowedFilterColumn(table: string, column: string): void {
+  const allowed = ALLOWED_FILTER_COLUMNS[table]
+  if (!allowed || !allowed.has(column)) {
+    throw new Error(`Filter column not allowed for table ${table}: ${column}`)
   }
-  const ilikeMatch = filter.match(/^(\w+)\s+ILIKE\s+'%([^%]*)%'$/i)
-  if (ilikeMatch) {
-    const [, col, val] = ilikeMatch
-    return rows.filter(r => String(r[col] || "").toLowerCase().includes(val.toLowerCase()))
+}
+
+// Simple filter evaluator for in-memory mode
+function evalStructuredFilter(rows: any[], filter: QueryFilter): any[] {
+  const op = filter.op || "eq"
+  if (op === "eq") {
+    return rows.filter(r => String(r[filter.column]) === String(filter.value))
+  }
+  if (op === "ilike") {
+    const needle = String(filter.value).toLowerCase()
+    return rows.filter(r => String(r[filter.column] || "").toLowerCase().includes(needle))
   }
   return rows
 }
 
-export async function query(table: string, filter?: string) {
-  // VULNERABILITY: SQL injection via string concatenation
-  // Scanner: active_injection_scanner (#2), injection_targeted strategy (#46)
+export async function query(table: string, filter?: QueryFilter) {
+  // Fix: parameterized queries via postgres.js tagged template. The `table`
+  // name is validated against ALLOWED_TABLES, the filter column against
+  // ALLOWED_FILTER_COLUMNS, and the value is always bound as a parameter.
+  assertAllowedTable(table)
+  if (filter) {
+    assertAllowedFilterColumn(table, filter.column)
+  }
+
   if (USE_MEMORY) {
     const rows = memDb[table] || []
-    return filter ? evalFilter(rows, filter) : rows
+    return filter ? evalStructuredFilter(rows, filter) : rows
   }
+
   if (filter) {
-    return sql!.unsafe(`SELECT * FROM ${table} WHERE ${filter}`)
+    const op = filter.op || "eq"
+    if (op === "ilike") {
+      return sql!`SELECT * FROM ${sql!(table)} WHERE ${sql!(filter.column)} ILIKE ${"%" + String(filter.value) + "%"}`
+    }
+    return sql!`SELECT * FROM ${sql!(table)} WHERE ${sql!(filter.column)} = ${filter.value}`
   }
-  return sql!.unsafe(`SELECT * FROM ${table}`)
+  return sql!`SELECT * FROM ${sql!(table)}`
 }
 
 export async function getById(table: string, id: string) {
