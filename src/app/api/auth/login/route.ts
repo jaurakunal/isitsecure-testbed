@@ -21,11 +21,19 @@ export async function POST(request: Request) {
 
   const user = users[0]
 
+  // Project only safe, non-sensitive fields for the client response.
+  const safeUser = {
+    id: user.id,
+    email: user.email,
+    name: user.name ?? user.display_name ?? null,
+    role: user.role,
+  }
+
   // VULNERABILITY: Default credentials — admin/admin
   // In a real app this would check a hashed password
   if (email === "admin@vibetasks.com" && password === "admin") {
     const token = signToken({ userId: user.id, email: user.email, role: "admin" })
-    return NextResponse.json({ token, user })
+    return NextResponse.json({ token, user: { ...safeUser, role: "admin" } })
   }
 
   // Simplified password check (not production-ready)
@@ -38,5 +46,5 @@ export async function POST(request: Request) {
 
   // VULNERABILITY: No rate limiting — can brute force indefinitely
   const token = signToken({ userId: user.id, email: user.email, role: user.role })
-  return NextResponse.json({ token, user })
+  return NextResponse.json({ token, user: safeUser })
 }
