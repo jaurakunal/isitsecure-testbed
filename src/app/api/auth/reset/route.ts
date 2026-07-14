@@ -2,26 +2,29 @@ import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
 import crypto from "crypto"
 
-// VULNERABILITY: Reset token leaked in response, no rate limiting
-// Scanner: password_reset_scanner (#15)
-
 export async function POST(request: Request) {
   const { email } = await request.json()
 
   const users = await query("profiles", `email = '${email}'`)
 
-  // VULNERABILITY: Different response for valid vs invalid email
+  // Always return the same generic response regardless of whether the
+  // email exists, to prevent account enumeration.
+  const genericResponse = NextResponse.json({
+    message: "If an account exists for that email, a reset link has been sent.",
+  })
+
   if (!users || users.length === 0) {
-    return NextResponse.json({ error: "Email not found" }, { status: 404 })
+    return genericResponse
   }
 
-  // Generate reset token
+  // Generate reset token (delivered only via email, never in the response).
   const resetToken = crypto.randomBytes(32).toString("hex")
 
-  // VULNERABILITY: Token returned in response body (should only be sent via email)
-  return NextResponse.json({
-    message: "Reset link sent",
-    token: resetToken,
-    resetUrl: `https://vibetasks.com/reset?token=${resetToken}`,
-  })
+  // TODO: Store a hashed version of the token server-side with a short
+  // expiry and single-use semantics, then email the reset URL
+  // (https://vibetasks.com/reset?token=<resetToken>) to the user's
+  // verified address. Do NOT return the token in the HTTP response.
+  void resetToken
+
+  return genericResponse
 }
