@@ -19,10 +19,10 @@ export default function Dashboard() {
       return
     }
 
-    // VULNERABILITY: DOM XSS — renders URL hash as HTML without sanitization
+    // Fix: use textContent so URL hash is rendered as plain text, not HTML.
     const preview = document.getElementById("task-preview")
     if (preview && window.location.hash) {
-      preview.innerHTML = decodeURIComponent(window.location.hash.slice(1))
+      preview.textContent = decodeURIComponent(window.location.hash.slice(1))
     }
 
     // Fetch tasks
