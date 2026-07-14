@@ -1,22 +1,67 @@
 import { NextResponse } from "next/server"
-import { query, updateRow } from "@/lib/db"
+import { query, updateRow, getRow } from "@/lib/db"
+import { getUserFromRequest } from "@/lib/auth"
 
-// VULNERABILITY: No authentication check — any user can access admin endpoints
-// Scanner: privilege_escalation_scanner (#19), route_auth_analyzer (#26)
+const ALLOWED_ROLES = ["user", "moderator", "admin"] as const
+type Role = (typeof ALLOWED_ROLES)[number]
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+async function requireAdmin(request: Request) {
+  const authUser = await getUserFromRequest(request)
+  if (!authUser) {
+    return { error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
+  }
+
+  // Server-side lookup — do NOT trust client-provided claims
+  const profile = await getRow("profiles", authUser.id)
+  if (!profile || profile.is_admin !== true || profile.role !== "admin") {
+    return { error: NextResponse.json({ error: "Forbidden" }, { status: 403 }) }
+  }
+
+  return { admin: profile }
+}
 
 export async function GET(request: Request) {
-  // Should check for admin role but doesn't
-  const users = await query("profiles")
+  const auth = await requireAdmin(request)
+  if (auth.error) return auth.error
 
+  const users = await query("profiles")
   return NextResponse.json(users)
 }
 
 export async function PATCH(request: Request) {
-  // VULNERABILITY: Any user can promote themselves to admin
-  const body = await request.json()
-  const { userId, role } = body
+  const auth = await requireAdmin(request)
+  if (auth.error) return auth.error
 
-  const updated = await updateRow("profiles", userId, { role, is_admin: role === "admin" })
+  const body = await request.json().catch(() => null)
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+  }
+
+  const { userId, role } = body as { userId?: unknown; role?: unknown }
+
+  if (typeof userId !== "string" || !UUID_REGEX.test(userId)) {
+    return NextResponse.json({ error: "Invalid userId" }, { status: 400 })
+  }
+
+  if (typeof role !== "string" || !ALLOWED_ROLES.includes(role as Role)) {
+    return NextResponse.json({ error: "Invalid role" }, { status: 400 })
+  }
+
+  const updated = await updateRow("profiles", userId, {
+    role,
+    is_admin: role === "admin",
+  })
+
+  // Audit log for privileged role changes
+  console.warn("[AUDIT] role_change", {
+    actor: auth.admin.id,
+    target: userId,
+    role,
+    at: new Date().toISOString(),
+  })
 
   return NextResponse.json(updated[0])
 }
