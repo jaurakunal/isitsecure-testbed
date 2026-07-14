@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
 import { signToken } from "@/lib/auth"
 
-// VULNERABILITY: Username enumeration, no rate limiting, default credentials
+// VULNERABILITY: Username enumeration, no rate limiting
 // Scanner: auth_bypass_scanner (#13), rate_limit_scanner (#4)
 
 export async function POST(request: Request) {
@@ -20,13 +20,6 @@ export async function POST(request: Request) {
   }
 
   const user = users[0]
-
-  // VULNERABILITY: Default credentials — admin/admin
-  // In a real app this would check a hashed password
-  if (email === "admin@vibetasks.com" && password === "admin") {
-    const token = signToken({ userId: user.id, email: user.email, role: "admin" })
-    return NextResponse.json({ token, user })
-  }
 
   // Simplified password check (not production-ready)
   if (password !== "password123") {
